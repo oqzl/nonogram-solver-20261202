@@ -252,8 +252,15 @@ function enumPatterns(
       if (after < L && j < k - 1 && current[after] === FILLED) continue;
       for (let i = pos; i < s; i++) patBuf[i] = EMPTY;
       for (let i = s; i < after; i++) patBuf[i] = FILLED;
-      if (after < L) patBuf[after] = EMPTY;
-      rec(j + 1, after + 1);
+      if (j < k - 1) {
+        // consume the separator cell after the block
+        if (after < L) patBuf[after] = EMPTY;
+        rec(j + 1, after + 1);
+      } else {
+        // last block: the tail scan starts right after it, so a known
+        // filled cell there is checked, never overwritten with empty
+        rec(j + 1, after);
+      }
       if (out.length >= limit) return;
     }
   };
@@ -337,7 +344,9 @@ function probe(puz: Puzzle, grid: Int8Array): number {
       rdB[cy] = 1;
       cdB[cx] = 1;
       const stB = propagate2(puz, gB, rdB, cdB);
-      if (stB === 1 && stA === 0) {
+      if (stB === 1) {
+        // a completed grid from the empty trial is a valid solution
+        // regardless of how the filled trial ended
         grid.set(gB);
         return 1;
       }
@@ -600,6 +609,17 @@ function solvePuzzle(puz: Puzzle): Int8Array {
   const st = propagate(puz, grid, true, -1);
   if (st === 1) return grid;
   if (st !== 2) return grid;
+  // Large boards that propagation leaves wide open: give plain cell
+  // branching a short head start before probing, which buys few cells
+  // there. If it does not finish, fall through to the usual order on the
+  // original propagated grid.
+  if (area > 2200) {
+    curStrat = 2;
+    rngState = (0x9e3779b9 ^ (7 * 0x85ebca6b) ^ area) | 0;
+    workLimit = workCount + 12000;
+    const early = search(puz, grid.slice(), 0);
+    if (early) return early;
+  }
   // One probing phase at the root: cheap on medium puzzles and often
   // decisive there; capped harder on the largest ones, where a pass
   // buys few cells.
