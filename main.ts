@@ -194,6 +194,90 @@ function propagate(
   return 1;
 }
 
+// ---- count placements of one line (DP, capped), without generating ----
+// Counting mirrors the boolean tables of solveLine, with sums capped at
+// `cap`. lineBuf must hold the line. Returns the capped total number of
+// placements (0 = contradiction) and leaves the count tables in fwdC/bwdC
+// for filledCountAt.
+const fwdC = new Int32Array((MAXK + 1) * (MAXL + 1));
+const bwdC = new Int32Array((MAXK + 1) * (MAXL + 2));
+function countTables(
+  L: number,
+  clue: number[],
+  cap: number,
+  withBwd = true,
+): number {
+  prepLine(L);
+  const k = clue.length;
+  const W1 = L + 1;
+  const W2 = L + 2;
+  for (let i = 0; i <= L; i++) fwdC[i] = noFilled(0, i) ? 1 : 0;
+  for (let j = 1; j <= k; j++) {
+    const len = clue[j - 1]!;
+    fwdC[j * W1] = 0;
+    for (let i = 1; i <= L; i++) {
+      let v = 0;
+      if (lineBuf[i - 1] !== FILLED) v += fwdC[j * W1 + i - 1]!;
+      const s = i - len;
+      if (s >= 0 && noEmpty(s, i)) {
+        if (j === 1) v += fwdC[s]!;
+        else if (s >= 1 && lineBuf[s - 1] !== FILLED) v += fwdC[(j - 1) * W1 + s - 1]!;
+      }
+      fwdC[j * W1 + i] = v > cap ? cap : v;
+    }
+  }
+  const total = fwdC[k * W1 + L]!;
+  if (total === 0 || !withBwd) return total;
+  for (let i = 0; i <= L; i++) bwdC[k * W2 + i] = noFilled(i, L) ? 1 : 0;
+  for (let j = k - 1; j >= 0; j--) {
+    const len = clue[j]!;
+    bwdC[j * W2 + L] = 0;
+    for (let i = L - 1; i >= 0; i--) {
+      let v = 0;
+      if (lineBuf[i] !== FILLED) v += bwdC[j * W2 + i + 1]!;
+      const e = i + len;
+      if (e <= L && noEmpty(i, e)) {
+        if (j === k - 1) v += bwdC[k * W2 + e]!;
+        else if (e < L && lineBuf[e] !== FILLED) v += bwdC[(j + 1) * W2 + e + 1]!;
+      }
+      bwdC[j * W2 + i] = v > cap ? cap : v;
+    }
+  }
+  return total;
+}
+
+// Placements (capped) that cover cell c, from the tables countTables left.
+function filledCountAt(c: number, L: number, clue: number[], cap: number): number {
+  const k = clue.length;
+  const W1 = L + 1;
+  const W2 = L + 2;
+  let sum = 0;
+  for (let j = 0; j < k; j++) {
+    const len = clue[j]!;
+    for (let s = Math.max(0, c - len + 1); s <= c && s + len <= L; s++) {
+      if (!noEmpty(s, s + len)) continue;
+      const left =
+        j === 0
+          ? fwdC[s]!
+          : s >= 1 && lineBuf[s - 1] !== FILLED
+            ? fwdC[j * W1 + s - 1]!
+            : 0;
+      if (left === 0) continue;
+      const e = s + len;
+      const right =
+        j === k - 1
+          ? bwdC[k * W2 + e]!
+          : e < L && lineBuf[e] !== FILLED
+            ? bwdC[(j + 1) * W2 + e + 1]!
+            : 0;
+      if (right === 0) continue;
+      sum += left * right;
+      if (sum >= cap) return cap;
+    }
+  }
+  return sum;
+}
+
 // ---- enumerate placements of one line, capped ----
 // current: Int8Array of length L (the line's present cells).
 // Collects up to `limit` patterns (each an Int8Array of FILLED/EMPTY).
@@ -470,27 +554,24 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
   }
   const W = puz.width;
   const H = puz.height;
-  // pick best row or column
+  // pick best row or column by placement count only (counting DP, capped);
+  // placements are generated afterwards, for the chosen line alone
   let bestIsRow = true;
   let bestIdx = -1;
-  let bestPats: Int8Array[] = [];
   let bestCount = Infinity;
-  const cur = new Int8Array(Math.max(W, H));
   for (let y = 0; y < H; y++) {
     let unk = 0;
     for (let x = 0; x < W; x++) {
-      cur[x] = grid[y * W + x]!;
-      if (cur[x] === UNKNOWN) unk++;
+      lineBuf[x] = grid[y * W + x]!;
+      if (lineBuf[x] === UNKNOWN) unk++;
     }
     if (unk === 0) continue;
-    const pats: Int8Array[] = [];
-    enumPatterns(cur.slice(0, W), W, puz.rows[y]!, PAT_LIMIT + 1, pats);
-    if (pats.length === 0) return null;
-    if (pats.length < bestCount) {
-      bestCount = pats.length;
+    const cnt = countTables(W, puz.rows[y]!, PAT_LIMIT + 1, false);
+    if (cnt === 0) return null;
+    if (cnt < bestCount) {
+      bestCount = cnt;
       bestIsRow = true;
       bestIdx = y;
-      bestPats = pats;
       if (bestCount === 2) break;
     }
   }
@@ -498,26 +579,40 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
     for (let x = 0; x < W; x++) {
       let unk = 0;
       for (let y = 0; y < H; y++) {
-        cur[y] = grid[y * W + x]!;
-        if (cur[y] === UNKNOWN) unk++;
+        lineBuf[y] = grid[y * W + x]!;
+        if (lineBuf[y] === UNKNOWN) unk++;
       }
       if (unk === 0) continue;
-      const pats: Int8Array[] = [];
-      enumPatterns(cur.slice(0, H), H, puz.cols[x]!, PAT_LIMIT + 1, pats);
-      if (pats.length === 0) return null;
-      if (pats.length < bestCount) {
-        bestCount = pats.length;
+      const cnt = countTables(H, puz.cols[x]!, PAT_LIMIT + 1, false);
+      if (cnt === 0) return null;
+      if (cnt < bestCount) {
+        bestCount = cnt;
         bestIsRow = false;
         bestIdx = x;
-        bestPats = pats;
         if (bestCount === 2) break;
       }
     }
   }
   if (bestIdx < 0) return grid; // no unknowns
   if (bestCount <= PAT_LIMIT) {
-    // branch over whole-line placements (shuffled order in strategy 1)
-    const pats = [...bestPats];
+    // generate the chosen line's placements and branch over them
+    // (shuffled order in strategy 1)
+    const L0 = bestIsRow ? W : H;
+    const curLine = new Int8Array(L0);
+    if (bestIsRow) {
+      for (let x = 0; x < W; x++) curLine[x] = grid[bestIdx * W + x]!;
+    } else {
+      for (let y = 0; y < H; y++) curLine[y] = grid[y * W + bestIdx]!;
+    }
+    const pats: Int8Array[] = [];
+    enumPatterns(
+      curLine,
+      L0,
+      bestIsRow ? puz.rows[bestIdx]! : puz.cols[bestIdx]!,
+      PAT_LIMIT + 1,
+      pats,
+    );
+    if (pats.length === 0) return null;
     if (curStrat === 1) {
       for (let i = pats.length - 1; i > 0; i--) {
         const j = (rnd() * (i + 1)) | 0;
@@ -556,23 +651,26 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
     }
     return null;
   }
-  // too many placements: branch on one cell of that line, chosen from the
-  // sampled placements for the most even filled/empty split
+  // too many placements on every line: branch on one cell of the best
+  // line, chosen by the exact placement counts (counting DP marginals)
+  // for the most even filled/empty split
   const L = bestIsRow ? W : H;
-  const lineCells = new Int8Array(L);
+  const clueB = bestIsRow ? puz.rows[bestIdx]! : puz.cols[bestIdx]!;
   if (bestIsRow) {
-    for (let x = 0; x < W; x++) lineCells[x] = grid[bestIdx * W + x]!;
+    for (let x = 0; x < W; x++) lineBuf[x] = grid[bestIdx * W + x]!;
   } else {
-    for (let y = 0; y < H; y++) lineCells[y] = grid[y * W + bestIdx]!;
+    for (let y = 0; y < H; y++) lineBuf[y] = grid[y * W + bestIdx]!;
   }
+  const BIGCAP = 1 << 20;
+  const totalP = countTables(L, clueB, BIGCAP);
+  if (totalP === 0) return null;
   let cellPos = -1;
   let cellFilled = 0;
   let bestSplit = -1;
   for (let p = 0; p < L; p++) {
-    if (lineCells[p] !== UNKNOWN) continue;
-    let f = 0;
-    for (const pat of bestPats) if (pat[p] === FILLED) f++;
-    const split = Math.min(f, bestPats.length - f);
+    if (lineBuf[p] !== UNKNOWN) continue;
+    const f = filledCountAt(p, L, clueB, BIGCAP);
+    const split = Math.min(f, totalP - f);
     if (split > bestSplit) {
       bestSplit = split;
       cellPos = p;
@@ -582,7 +680,7 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
   if (cellPos < 0) return null;
   const cell = bestIsRow ? bestIdx * W + cellPos : cellPos * W + bestIdx;
   let order =
-    cellFilled * 2 >= bestPats.length ? [FILLED, EMPTY] : [EMPTY, FILLED];
+    cellFilled * 2 >= totalP ? [FILLED, EMPTY] : [EMPTY, FILLED];
   if (curStrat === 1 && rnd() < 0.5) order = [order[1]!, order[0]!];
   for (const v of order) {
     const g = grid.slice();
