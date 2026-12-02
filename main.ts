@@ -199,8 +199,10 @@ function propagate(
 // `cap`. lineBuf must hold the line. Returns the capped total number of
 // placements (0 = contradiction) and leaves the count tables in fwdC/bwdC
 // for filledCountAt.
-const fwdC = new Int32Array((MAXK + 1) * (MAXL + 1));
-const bwdC = new Int32Array((MAXK + 1) * (MAXL + 2));
+// Float64 counts: for lines up to length 70 the placement count stays
+// below 2^53, so counts and marginals are exact (no saturation).
+const fwdC = new Float64Array((MAXK + 1) * (MAXL + 1));
+const bwdC = new Float64Array((MAXK + 1) * (MAXL + 2));
 function countTables(
   L: number,
   clue: number[],
@@ -559,6 +561,12 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
   let bestIsRow = true;
   let bestIdx = -1;
   let bestCount = Infinity;
+  let bestUnk = Infinity;
+  // among lines whose count saturates the cap, prefer fewer unknowns
+  // (the more constrained line) over plain scan order
+  const better = (cnt: number, unk: number): boolean =>
+    cnt < bestCount ||
+    (cnt === bestCount && cnt > PAT_LIMIT && unk < bestUnk);
   for (let y = 0; y < H; y++) {
     let unk = 0;
     for (let x = 0; x < W; x++) {
@@ -568,8 +576,9 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
     if (unk === 0) continue;
     const cnt = countTables(W, puz.rows[y]!, PAT_LIMIT + 1, false);
     if (cnt === 0) return null;
-    if (cnt < bestCount) {
+    if (better(cnt, unk)) {
       bestCount = cnt;
+      bestUnk = unk;
       bestIsRow = true;
       bestIdx = y;
       if (bestCount === 2) break;
@@ -585,8 +594,9 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
       if (unk === 0) continue;
       const cnt = countTables(H, puz.cols[x]!, PAT_LIMIT + 1, false);
       if (cnt === 0) return null;
-      if (cnt < bestCount) {
+      if (better(cnt, unk)) {
         bestCount = cnt;
+        bestUnk = unk;
         bestIsRow = false;
         bestIdx = x;
         if (bestCount === 2) break;
@@ -661,7 +671,7 @@ function search(puz: Puzzle, grid: Int8Array, depth: number): Int8Array | null {
   } else {
     for (let y = 0; y < H; y++) lineBuf[y] = grid[y * W + bestIdx]!;
   }
-  const BIGCAP = 1 << 20;
+  const BIGCAP = Number.MAX_SAFE_INTEGER;
   const totalP = countTables(L, clueB, BIGCAP);
   if (totalP === 0) return null;
   let cellPos = -1;
